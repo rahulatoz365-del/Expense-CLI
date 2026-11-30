@@ -1,51 +1,65 @@
 package com.expenselens;
 
-
+import com.expenselens.analytics.SpendingAnalytics;
+import com.expenselens.exception.InvalidTransactionException;
+import com.expenselens.io.CsvExpenseParser;
 import com.expenselens.models.BudgetReport;
-import com.expenselens.models.Category;
 import com.expenselens.models.Expense;
 import com.expenselens.models.FinancialRecord;
+import com.expenselens.store.GenericStore;
+import com.expenselens.store.RecordExporter;
 
+import java.io.IOException;
 import java.math.BigDecimal;
+import java.nio.file.Path;
 import java.time.LocalDate;
-import java.util.*;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
 
-public class Main{
-    public static void main(String[] args){
-        // Polymorphism of Financial Record
-        FinancialRecord record = new Expense(
-                LocalDate.of(2021, 12, 5),
-                "CUB - online payment",
-                Category.fromCsvLabel("household"),
-                "Rent",
-                new BigDecimal("4800")
-        );
-        System.out.println("Record Type: " + record.getRecordType());
-        // Equals and hashcode check
-        Expense expense1 = new Expense(LocalDate.of(2022, 3, 2), "CUB - online payment",
-                Category.FOOD, "Brownie", new BigDecimal("50"));
-        Expense expense2 = new Expense(LocalDate.of(2022, 3, 2), "CUB - online payment",
-                Category.FOOD, "Brownie", new BigDecimal("50.00"));
-        System.out.println("Equal function check: " + expense1.equals(expense2));
-        System.out.println("Hashcode check: " + (expense1.hashCode() == expense2.hashCode()));
-        // Blank note check
-        Expense blank = new Expense(LocalDate.of(2022, 2, 26), "CUB - online payment",
-                Category.fromCsvLabel("Social Life"), "", new BigDecimal("1700.0"));
-        // Defensive Copying and CLI table test
-        Map<Category,BigDecimal> map = new EnumMap<>(Category.class);
-        map.put(Category.HOUSEHOLD, new BigDecimal("4800.00"));
-        map.put(Category.SOCIAL_LIFE, new BigDecimal("1700.00"));
-        map.put(Category.FOOD, new BigDecimal("50.00"));
-        List<Expense> list = new ArrayList<>(List.of( (Expense) record , blank , expense1));
-        BudgetReport report = new BudgetReport(
-                "2021-12 Sample",
-                new BigDecimal("6550.00"),
-                map,
-                list
-        );
-        map.clear();
-        list.clear();
-        System.out.println();
-        System.out.println(report.formatCliTable());
+public class Main {
+    private static final String DEFAULT_CSV_PATH = "data/expense_data_1.csv";
+
+    public static void main(String[] args) {
+        Path csvPath = Path.of(args.length > 0 ? args[0] : DEFAULT_CSV_PATH);
+        CsvExpenseParser parser = new CsvExpenseParser();
+
+        try {
+            // Step 2: Parse CSV safely with BufferedReader & custom exceptions
+            List<Expense> parsedExpenses = parser.parseFile(csvPath);
+
+            // Step 3: Store in bounded GenericStore & archive via PECS exporter
+            GenericStore<Expense> store = new GenericStore<>();
+            store.addAll(parsedExpenses);
+            List<FinancialRecord> auditArchive = new ArrayList<>();
+            RecordExporter.copyRecords(store.getAll(), auditArchive);
+
+            // Step 4: Analyze with EnumMap, TreeMap, PriorityQueue, ArrayDeque, Streams & Optional
+            SpendingAnalytics analytics = new SpendingAnalytics(store.getAll());
+            BudgetReport report = analytics.generateReport("2021-11 to 2022-03", 5);
+
+            // Print formatted console report (category totals + Top-5 expenses)
+            System.out.println(report.formatCliTable());
+
+            // Quick analytics highlights
+            LocalDate rangeStart = LocalDate.of(2022, 1, 1);
+            LocalDate rangeEnd = LocalDate.of(2022, 1, 31);
+            List<Expense> janExpenses = analytics.findExpensesInDateRange(rangeStart, rangeEnd);
+
+            Map<Boolean, List<Expense>> partitioned =
+                    analytics.partitionByThreshold(new BigDecimal("1000.00"));
+
+            System.out.println();
+            System.out.println("ANALYTICS HIGHLIGHTS:");
+            System.out.println("  Total Records Analyzed : " + analytics.count());
+            System.out.println("  Archived via PECS      : " + auditArchive.size());
+            System.out.println("  Jan 2022 Transactions  : " + janExpenses.size());
+            System.out.println("  High-Value (>= 1000)   : " + partitioned.get(true).size());
+            System.out.println("  Largest Single Expense : " + analytics.getLargestExpenseOrThrow());
+        } catch (IOException e) {
+            System.err.println("I/O error reading file '" + csvPath + "': " + e.getMessage());
+        } catch (InvalidTransactionException e) {
+            System.err.println("Data validation error -> " + e.getMessage());
+        }
     }
 }
